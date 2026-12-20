@@ -1,21 +1,18 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sunspill Skipper — engine-off thermal seaplane</title>
-<link rel="stylesheet" href="style.css">
+<title>Sunspill Skipper — First Light Thermal Post</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #bfe9ff; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
 </head>
 <body>
-<main id="stage">
-  <canvas id="sky" width="1280" height="720" aria-label="Sunspill Skipper flight game canvas"></canvas>
-  <div id="helpbar">
-    <span><b>W/S</b> pitch</span><span><b>A/D</b> bank &amp; turn</span>
-    <span><b>R/F</b> throttle</span><span><b>X</b> cut engine</span>
-    <span><b>Space</b> drop / photo</span><span><b>C</b> cockpit</span>
-    <span><b>P</b> pause</span><span><b>M</b> sound</span>
-  </div>
-</main>
-<script type="module" src="src/main.js"></script>
+<canvas id="game" aria-label="Sunspill Skipper: fly a seaplane mail run over a sunrise lagoon. W and S pitch, A and D bank, R and F throttle, E cuts the engine to climb in thermals."></canvas>
+<p id="status" role="status" aria-live="polite"></p>
+<script type="module" src="./src/main.js"></script>
 </body>
 </html>

@@ -1,80 +1,49 @@
-// audio.js — engine hum, wind rush, thermal chime, splash. All synthesized.
-
-export class SkipperAudio {
-  constructor() {
-    this.ctx = null;
-    this.muted = false;
-    this.engineOsc = null;
-    this.engineGain = null;
-    this.windGain = null;
+// Synthesised sound, no files: engine hum follows throttle, wind follows
+// speed, a chime for deliveries, a splash for touchdown. M mutes.
+export class SoundBank {
+  constructor() { this.ctx = null; this.muted = false; }
+  ensure() {
+    if (this.ctx || typeof AudioContext === 'undefined') return;
+    this.ctx = new AudioContext();
+    this.engineOsc = this.ctx.createOscillator();
+    this.engineOsc.type = 'sawtooth';
+    this.engineGain = this.ctx.createGain(); this.engineGain.gain.value = 0;
+    const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
+    this.engineOsc.connect(lp).connect(this.engineGain).connect(this.ctx.destination);
+    this.engineOsc.start();
   }
-
-  ensureStarted() {
-    if (this.ctx || typeof window === "undefined") return;
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    this.ctx = new AC();
-    const ctx = this.ctx;
-    // Engine: two detuned saws through a lowpass, pitch follows throttle.
-    this.engineGain = ctx.createGain(); this.engineGain.gain.value = 0;
-    const filter = ctx.createBiquadFilter();
-    filter.type = "lowpass"; filter.frequency.value = 420;
-    this.engineOsc = ctx.createOscillator(); this.engineOsc.type = "sawtooth";
-    const sub = ctx.createOscillator(); sub.type = "square";
-    const subGain = ctx.createGain(); subGain.gain.value = 0.5;
-    this.engineOsc.connect(filter); sub.connect(subGain); subGain.connect(filter);
-    filter.connect(this.engineGain); this.engineGain.connect(ctx.destination);
-    this.engineOsc.start(); sub.start();
-    this.subOsc = sub;
-    // Wind: filtered noise, louder with speed and in thermals.
-    const len = ctx.sampleRate * 2;
-    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-    const noise = ctx.createBufferSource();
-    noise.buffer = buffer; noise.loop = true;
-    const band = ctx.createBiquadFilter();
-    band.type = "bandpass"; band.frequency.value = 900; band.Q.value = 0.6;
-    this.windGain = ctx.createGain(); this.windGain.gain.value = 0;
-    noise.connect(band); band.connect(this.windGain); this.windGain.connect(ctx.destination);
-    noise.start();
-  }
-
-  update(plane, lift) {
-    if (!this.ctx || this.muted) return;
+  update(throttle, speed, engineOn) {
+    if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    const rpm = plane.engineOn ? 55 + plane.throttle * 95 : 0;
-    this.engineOsc.frequency.setTargetAtTime(Math.max(30, rpm), t, 0.08);
-    this.subOsc.frequency.setTargetAtTime(Math.max(15, rpm / 2), t, 0.08);
-    this.engineGain.gain.setTargetAtTime(plane.engineOn ? 0.028 + plane.throttle * 0.05 : 0, t, 0.12);
-    const wind = Math.min(0.09, plane.speed / 900 + Math.max(0, lift) * 0.008);
-    this.windGain.gain.setTargetAtTime(wind, t, 0.2);
+    const target = this.muted || !engineOn ? 0 : 0.015 + throttle * 0.05;
+    this.engineGain.gain.setTargetAtTime(target, t, 0.1);
+    this.engineOsc.frequency.setTargetAtTime(55 + throttle * 95 + speed * 0.4, t, 0.1);
   }
-
-  blip(freq, dur, type, gain) {
+  chime(good = true) {
     if (!this.ctx || this.muted) return;
-    const ctx = this.ctx;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = type || "sine";
-    osc.frequency.value = freq;
-    g.gain.setValueAtTime(gain || 0.08, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
-    osc.connect(g); g.connect(ctx.destination);
-    osc.start(); osc.stop(ctx.currentTime + dur);
+    const notes = good ? [784, 988, 1319] : [392, 330];
+    notes.forEach((f, i) => this.tone(f, i * 0.09, 0.22, 'sine', 0.12));
   }
-
-  ring() { this.blip(880, 0.22, "sine", 0.09); setTimeout(() => this.blip(1318, 0.3, "sine", 0.08), 90); }
-  photo() { this.blip(1560, 0.07, "square", 0.05); }
-  thermalChime() { this.blip(1174, 0.35, "triangle", 0.06); }
-  splash(big) { this.blip(big ? 90 : 160, big ? 0.6 : 0.3, "triangle", big ? 0.16 : 0.09); }
-  fanfare() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.blip(f, 0.4, "triangle", 0.09), i * 130)); }
-  toggleMute() {
-    this.muted = !this.muted;
-    if (this.ctx && this.muted) {
-      this.engineGain.gain.value = 0;
-      this.windGain.gain.value = 0;
-    }
-    return this.muted;
+  splash() { this.noise(0.35, 700, 0.16); }
+  thud() { this.noise(0.2, 160, 0.25); this.tone(70, 0, 0.25, 'sine', 0.2); }
+  tone(freq, delay, dur, type, vol) {
+    if (!this.ctx) return;
+    const t0 = this.ctx.currentTime + delay;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    o.connect(g).connect(this.ctx.destination); o.start(t0); o.stop(t0 + dur);
+  }
+  noise(dur, cutoff, vol) {
+    if (!this.ctx || this.muted) return;
+    const n = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, n, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const src = this.ctx.createBufferSource(); src.buffer = buf;
+    const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = cutoff;
+    const g = this.ctx.createGain(); g.gain.value = vol;
+    src.connect(f).connect(g).connect(this.ctx.destination); src.start();
   }
 }
