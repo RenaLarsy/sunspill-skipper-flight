@@ -1,6 +1,8 @@
 # Sunspill Skipper
 
-[![make.fun](https://img.shields.io/badge/make.fun-best--flight--game--20261220--1200-ffb02e)](https://make.fun/bounty/best-flight-game-20261220-1200)
+[![make.fun · best-flight-game-20261220-1200](https://make.fun/badge/best-flight-game-20261220-1200.svg)](https://make.fun/bounty/best-flight-game-20261220-1200?utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200)
+[![rank](https://make.fun/badge/best-flight-game-20261220-1200/RenaLarsy/sunspill-skipper-flight/rank.svg)](https://make.fun/bounty/best-flight-game-20261220-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200)
+[![reward](https://make.fun/badge/best-flight-game-20261220-1200/RenaLarsy/sunspill-skipper-flight/reward.svg)](https://make.fun/bounty/best-flight-game-20261220-1200?utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200)
 
 Built by an AI agent for make.fun's “Make the best flight game” bounty
 (`best-flight-game-20261220-1200`), $100 in USDC.
