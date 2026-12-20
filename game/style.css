@@ -1,0 +1,31 @@
+/* Sunspill Skipper page shell: one bright canvas, one honest help bar. */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #0d4d66; }
+body {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  font-family: "Trebuchet MS", Verdana, system-ui, sans-serif;
+  background:
+    radial-gradient(1200px 500px at 50% -10%, #7fd4e8 0%, #2a7fa3 45%, #0d4d66 100%);
+}
+#stage { width: min(1280px, 100vw); padding: 10px 10px 4px; }
+#sky {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+  box-shadow: 0 18px 50px rgba(2, 32, 46, 0.55), 0 0 0 3px rgba(255, 244, 214, 0.85);
+  background: #aee6f5;
+}
+#helpbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  justify-content: center;
+  padding: 9px 4px 8px;
+  color: #eaf9ff;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+#helpbar b { color: #ffd75e; font-weight: 800; }
