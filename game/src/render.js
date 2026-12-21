@@ -1,390 +1,477 @@
-// Chase-view renderer: a bright first-light lagoon in one consistent style —
-// sunrise sky, turquoise water, sand-rimmed green islands, glowing target
-// rings, spiralling thermals, and a built-looking seaplane in frame.
-import { clamp } from './flight.js';
+// render.js — chase-view painter for the sunrise lagoon: bright dawn sky,
+// glittering sea, sandy islands with palms and jetties, the lighthouse,
+// glowing target rings with light beams, gull-marked thermals and the
+// seaplane in frame. Pure canvas 2D, projected by hand.
+"use strict";
 
-export function makeCamera(p, W, H) {
-  const rad = p.heading * Math.PI / 180;
+SS.makeCamera = function (s, W, H) {
+  const p = s.plane;
+  const back = 46, up = 13;
   return {
-    x: p.x - Math.cos(rad) * 55, y: p.y - Math.sin(rad) * 55,
-    alt: p.alt + 20, fx: Math.cos(rad), fy: Math.sin(rad),
-    rx: -Math.sin(rad), ry: Math.cos(rad),
-    focal: H * 1.05, cx: W / 2, horizon: H * 0.46 + p.pitch * H * 0.006,
-    bank: p.bank,
+    x: p.x - Math.sin(p.heading) * back,
+    y: p.y + up,
+    z: p.z - Math.cos(p.heading) * back,
+    heading: p.heading, W, H,
+    cx: W / 2, horizon: H * 0.46, focal: H * 1.05,
   };
-}
+};
 
-export function project(cam, x, y, alt) {
-  const dx = x - cam.x, dy = y - cam.y;
-  const fwd = dx * cam.fx + dy * cam.fy;
-  const right = dx * cam.rx + dy * cam.ry;
-  if (fwd < 8) return null;
-  const s = cam.focal / fwd;
-  return { x: cam.cx + right * s, y: cam.horizon - (alt - cam.alt) * s, s, fwd };
-}
+// Project a world point; returns null behind the camera.
+SS.project = function (cam, x, y, z) {
+  const dx = x - cam.x, dz = z - cam.z;
+  const sh = Math.sin(cam.heading), ch = Math.cos(cam.heading);
+  const fwd = dx * sh + dz * ch;
+  if (fwd < 6) return null;
+  const right = dx * ch - dz * sh;
+  return {
+    x: cam.cx + (right / fwd) * cam.focal,
+    y: cam.horizon - ((y - cam.y) / fwd) * cam.focal,
+    fwd, scale: cam.focal / fwd,
+  };
+};
 
-export function drawSky(ctx, W, H, cam, t) {
-  const g = ctx.createLinearGradient(0, 0, 0, cam.horizon * 1.15);
-  g.addColorStop(0, '#7ec8f7'); g.addColorStop(0.45, '#bfe9ff');
-  g.addColorStop(0.78, '#ffe9b8'); g.addColorStop(1, '#ffd98a');
+SS.drawScene = function (ctx, s, W, H, time) {
+  const cam = SS.makeCamera(s, W, H);
+  SS.drawSky(ctx, s, cam, W, H, time);
+  SS.drawSea(ctx, s, cam, W, H, time);
+  // Far things first: sort islands + rings + thermals by depth.
+  const drawables = [];
+  for (const isl of s.world.islands) drawables.push({ d: SS.dist2(cam.x, cam.z, isl.x, isl.z), fn: () => SS.drawIsland(ctx, cam, isl, time) });
+  for (const th of s.world.thermals) drawables.push({ d: SS.dist2(cam.x, cam.z, th.x, th.z), fn: () => SS.drawThermal(ctx, cam, th, time) });
+  s.world.rings.forEach((ring, i) => drawables.push({
+    d: SS.dist2(cam.x, cam.z, ring.x, ring.z),
+    fn: () => SS.drawRing(ctx, cam, ring, i === s.nextRing, time),
+  }));
+  drawables.push({ d: SS.dist2(cam.x, cam.z, s.world.buoy.x, s.world.buoy.z), fn: () => SS.drawBuoy(ctx, s, cam, time) });
+  drawables.push({ d: SS.dist2(cam.x, cam.z, s.world.landing.x, s.world.landing.z), fn: () => SS.drawLandingLane(ctx, s, cam, time) });
+  drawables.sort((a, b) => b.d - a.d).forEach(o => o.fn());
+  SS.drawParcel(ctx, s, cam);
+  SS.drawSpray(ctx, s, cam);
+  SS.drawPlaneShadow(ctx, s, cam);
+  SS.drawPlane(ctx, s, W, H, time);
+  return cam;
+};
+
+SS.drawSky = function (ctx, s, cam, W, H, time) {
+  const g = ctx.createLinearGradient(0, 0, 0, cam.horizon + 60);
+  g.addColorStop(0, "#7ec8e3"); g.addColorStop(0.42, "#bfe6ef");
+  g.addColorStop(0.72, "#ffe3b3"); g.addColorStop(1, "#ffb877");
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, cam.horizon + 2);
-  // Sun low over the lagoon, with a warm halo.
-  const sunX = W * 0.72, sunY = cam.horizon - H * 0.16;
-  const halo = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, H * 0.42);
-  halo.addColorStop(0, 'rgba(255,236,170,0.95)');
-  halo.addColorStop(0.25, 'rgba(255,205,110,0.45)');
-  halo.addColorStop(1, 'rgba(255,205,110,0)');
-  ctx.fillStyle = halo; ctx.fillRect(0, 0, W, cam.horizon + 2);
-  ctx.fillStyle = '#fff3c4';
-  ctx.beginPath(); ctx.arc(sunX, sunY, H * 0.045, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,180,80,0.8)'; ctx.lineWidth = 3; ctx.stroke();
-}
+  // Sun low in the east, offset from heading so it rakes across the lagoon.
+  let rel = s.world.sunAzimuth - cam.heading;
+  while (rel > Math.PI) rel -= Math.PI * 2;
+  while (rel < -Math.PI) rel += Math.PI * 2;
+  const sunX = cam.cx + Math.tan(SS.clamp(rel, -1.1, 1.1)) * cam.focal;
+  const sunY = cam.horizon - H * 0.16;
+  const glow = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, H * 0.55);
+  glow.addColorStop(0, "rgba(255,244,200,0.95)");
+  glow.addColorStop(0.18, "rgba(255,205,120,0.55)");
+  glow.addColorStop(1, "rgba(255,180,100,0)");
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, W, cam.horizon + 2);
+  ctx.fillStyle = "#fff7d6";
+  ctx.beginPath(); ctx.arc(sunX, sunY, 30, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#ffd166";
+  ctx.beginPath(); ctx.arc(sunX, sunY, 23, 0, Math.PI * 2); ctx.fill();
+  // Dawn clouds: soft peach ellipses drifting slowly.
+  ctx.fillStyle = "rgba(255,236,214,0.85)";
+  for (let i = 0; i < 9; i++) {
+    const cx = ((i * 263 + time * 4) % (W + 320)) - 160;
+    const cy = 36 + (i % 4) * 44 + Math.sin(i * 7.3) * 10;
+    const w = 90 + (i % 3) * 55;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, w, 13 + (i % 3) * 5, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx + w * 0.4, cy - 9, w * 0.55, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Distant headland silhouettes on the horizon.
+  ctx.fillStyle = "rgba(70,130,140,0.35)";
+  ctx.beginPath(); ctx.moveTo(0, cam.horizon);
+  for (let x = 0; x <= W; x += 40)
+    ctx.lineTo(x, cam.horizon - 14 - Math.abs(Math.sin(x * 0.004 + cam.heading * 2)) * 42);
+  ctx.lineTo(W, cam.horizon); ctx.closePath(); ctx.fill();
+};
 
-export function drawSea(ctx, W, H, cam, t) {
+SS.drawSea = function (ctx, s, cam, W, H, time) {
   const g = ctx.createLinearGradient(0, cam.horizon, 0, H);
-  g.addColorStop(0, '#8fe3dd'); g.addColorStop(0.35, '#3ec6c0');
-  g.addColorStop(0.75, '#1597b8'); g.addColorStop(1, '#0b6e96');
+  g.addColorStop(0, "#8fd8d2"); g.addColorStop(0.25, "#3fb8ac");
+  g.addColorStop(0.7, "#1d8a99"); g.addColorStop(1, "#14707f");
   ctx.fillStyle = g; ctx.fillRect(0, cam.horizon, W, H - cam.horizon);
-  // Sun glitter path and moving wave flecks (deterministic from time).
-  ctx.save();
-  ctx.globalAlpha = 0.5; ctx.fillStyle = '#fff2b0';
-  for (let i = 0; i < 46; i++) {
-    const yy = cam.horizon + ((i * 37 + (t * 26) % 37) / 46) * (H - cam.horizon);
-    const spread = 30 + (yy - cam.horizon) * 0.55;
-    const xx = W * 0.72 + Math.sin(i * 12.9898) * spread;
-    ctx.fillRect(xx, yy, 14 + (yy - cam.horizon) * 0.12, 2.4);
+  // Sun glitter path.
+  let rel = s.world.sunAzimuth - cam.heading;
+  while (rel > Math.PI) rel -= Math.PI * 2;
+  while (rel < -Math.PI) rel += Math.PI * 2;
+  const gx = cam.cx + Math.tan(SS.clamp(rel, -1.1, 1.1)) * cam.focal;
+  const glitter = ctx.createLinearGradient(gx - 190, 0, gx + 190, 0);
+  glitter.addColorStop(0, "rgba(255,210,130,0)");
+  glitter.addColorStop(0.5, "rgba(255,214,140,0.38)");
+  glitter.addColorStop(1, "rgba(255,210,130,0)");
+  ctx.fillStyle = glitter;
+  ctx.beginPath();
+  ctx.moveTo(gx - 26, cam.horizon); ctx.lineTo(gx + 26, cam.horizon);
+  ctx.lineTo(gx + 240, H); ctx.lineTo(gx - 240, H); ctx.closePath(); ctx.fill();
+  // Moving wave sparkles, projected on a world grid so speed reads.
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  const rand = SS.rng(4242);
+  for (let i = 0; i < 260; i++) {
+    const wx = cam.x + (rand() - 0.5) * 1500;
+    const wz = cam.z + rand() * 1500;
+    const pt = SS.project(cam, wx, 0, wz);
+    if (!pt || pt.y < cam.horizon || pt.y > H) continue;
+    const tw = 0.5 + 0.5 * Math.sin(time * 2.4 + i * 1.7);
+    ctx.globalAlpha = 0.12 + tw * 0.4;
+    ctx.fillRect(pt.x, pt.y, Math.max(1.5, pt.scale * 7), Math.max(1, pt.scale * 1.1));
   }
-  ctx.globalAlpha = 0.35; ctx.strokeStyle = '#e8ffff'; ctx.lineWidth = 2;
-  for (let i = 0; i < 26; i++) {
-    const yy = cam.horizon + 12 + ((i * 53 + (t * 18) % 53) / 26) * (H - cam.horizon - 20);
-    const xx = ((i * 271) % 100) / 100 * W;
-    ctx.beginPath(); ctx.moveTo(xx, yy); ctx.lineTo(xx + 26, yy); ctx.stroke();
-  }
-  ctx.restore();
-}
+  ctx.globalAlpha = 1;
+};
 
-export function drawClouds(ctx, W, H, cam, world, t) {
-  const sorted = world.clouds
-    .map((c) => ({ c, pr: project(cam, c.x + t * c.drift * 4, c.y, c.alt) }))
-    .filter((o) => o.pr && o.pr.fwd < 9000)
-    .sort((a, b) => b.pr.fwd - a.pr.fwd);
-  for (const { c, pr } of sorted) {
-    const w = c.size * pr.s;
-    if (w < 8) continue;
-    ctx.save(); ctx.globalAlpha = clamp(1.15 - pr.fwd / 7000, 0.25, 0.92);
-    ctx.fillStyle = '#ffffff';
-    for (const [ox, oy, r] of [[0, 0, 0.34], [-0.3, 0.1, 0.26], [0.3, 0.1, 0.27], [0.02, -0.16, 0.28], [-0.14, -0.08, 0.24], [0.16, -0.06, 0.22]]) {
-      ctx.beginPath();
-      ctx.ellipse(pr.x + ox * w, pr.y + oy * w * 0.42, r * w, r * w * 0.62, 0, 0, Math.PI * 2);
-      ctx.fill();
+SS.drawIsland = function (ctx, cam, isl, time) {
+  const c = SS.project(cam, isl.x, 0, isl.z);
+  if (!c || c.fwd > 2600) return;
+  const rand = SS.rng(isl.seed);
+  // Sand rim then green dome, as projected discs.
+  const disc = (r, y, colour) => {
+    ctx.fillStyle = colour; ctx.beginPath();
+    for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / 14) {
+      const pt = SS.project(cam, isl.x + Math.cos(a) * r, y, isl.z + Math.sin(a) * r);
+      if (!pt) continue;
+      if (a === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y);
     }
-    ctx.fillStyle = 'rgba(255,214,150,0.5)';
-    ctx.beginPath(); ctx.ellipse(pr.x, pr.y + w * 0.12, w * 0.34, w * 0.07, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
-  }
-}
-
-export function drawIslands(ctx, W, H, cam, world, t) {
-  const items = world.islands
-    .map((isle) => ({ isle, pr: project(cam, isle.x, isle.y, 0) }))
-    .filter((o) => o.pr && o.pr.fwd < 11000)
-    .sort((a, b) => b.pr.fwd - a.pr.fwd);
-  for (const { isle, pr } of items) {
-    const rw = isle.r * pr.s, rh = rw * 0.34;
-    if (rw < 3) continue;
-    // Reef shallows, sand rim, green body, lit peak.
-    ellipse(ctx, pr.x, pr.y, rw * 1.28, rh * 1.3, 'rgba(140,240,225,0.55)');
-    ellipse(ctx, pr.x, pr.y, rw * 1.05, rh * 1.06, '#f7e3a1');
-    ellipse(ctx, pr.x, pr.y - rh * 0.12, rw * 0.88, rh * 0.9, '#57b96a');
-    const peakH = isle.peak * pr.s;
-    ctx.fillStyle = '#3f9e57';
-    ctx.beginPath();
-    ctx.moveTo(pr.x - rw * 0.55, pr.y - rh * 0.1);
-    ctx.quadraticCurveTo(pr.x - rw * 0.1, pr.y - peakH, pr.x + rw * 0.08, pr.y - peakH * 0.96);
-    ctx.quadraticCurveTo(pr.x + rw * 0.4, pr.y - peakH * 0.45, pr.x + rw * 0.58, pr.y - rh * 0.08);
     ctx.closePath(); ctx.fill();
-    ctx.fillStyle = 'rgba(255,240,190,0.5)';
-    ctx.beginPath();
-    ctx.moveTo(pr.x + rw * 0.08, pr.y - peakH * 0.96);
-    ctx.quadraticCurveTo(pr.x + rw * 0.4, pr.y - peakH * 0.45, pr.x + rw * 0.58, pr.y - rh * 0.08);
-    ctx.lineTo(pr.x + rw * 0.2, pr.y - rh * 0.08); ctx.closePath(); ctx.fill();
-    if (rw > 46) drawPalmsAndJetty(ctx, isle, pr, rw, t);
-    if (isle.name && rw > 90 && pr.fwd < 5200) {
-      label(ctx, isle.name, pr.x, pr.y - peakH - 14, clamp(rw * 0.11, 13, 24), '#134e5e');
-    }
+  };
+  disc(isl.r, 0.4, "#f4d58d");
+  disc(isl.r * 0.88, isl.h * 0.3, "#7cc46a");
+  disc(isl.r * 0.7, isl.h * 0.62, "#58b368");
+  disc(isl.r * 0.46, isl.h * 0.92, "#3e9c50");
+  const top = SS.project(cam, isl.x, isl.h, isl.z);
+  // Jetty: plank walkway out over the water with posts and a moored boat.
+  const ja = isl.jettyAngle;
+  const j0 = SS.project(cam, isl.x + Math.cos(ja) * isl.r * 0.7, 2.2, isl.z + Math.sin(ja) * isl.r * 0.7);
+  const j1 = SS.project(cam, isl.x + Math.cos(ja) * (isl.r + 68), 2.2, isl.z + Math.sin(ja) * (isl.r + 68));
+  if (j0 && j1) {
+    ctx.strokeStyle = "#8a5a33"; ctx.lineWidth = Math.max(1.5, j1.scale * 5);
+    ctx.beginPath(); ctx.moveTo(j0.x, j0.y); ctx.lineTo(j1.x, j1.y); ctx.stroke();
+    ctx.fillStyle = "#e4572e";
+    ctx.beginPath(); ctx.ellipse(j1.x, j1.y + 3, Math.max(2, j1.scale * 9), Math.max(1.2, j1.scale * 3), 0, 0, Math.PI * 2); ctx.fill();
   }
-}
-
-function drawPalmsAndJetty(ctx, isle, pr, rw, t) {
-  ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = Math.max(2, rw * 0.012);
-  for (const palm of isle.palms) {
-    const px = pr.x + palm.dx * pr.s, py = pr.y + palm.dy * pr.s * 0.34;
-    const ph = palm.h * pr.s;
-    ctx.beginPath(); ctx.moveTo(px, py);
-    ctx.quadraticCurveTo(px + palm.lean * ph, py - ph * 0.6, px + palm.lean * ph * 1.6, py - ph);
+  // Houses with coral roofs.
+  for (let i = 0; i < isl.houses; i++) {
+    const hx = isl.x + (rand() - 0.5) * isl.r * 0.9;
+    const hz = isl.z + (rand() - 0.5) * isl.r * 0.9;
+    const base = SS.project(cam, hx, isl.h * 0.55, hz);
+    if (!base) continue;
+    const w = Math.max(2, base.scale * 15), h = Math.max(2, base.scale * 10);
+    ctx.fillStyle = "#fff6e5"; ctx.fillRect(base.x - w / 2, base.y - h, w, h);
+    ctx.fillStyle = "#e4572e";
+    ctx.beginPath(); ctx.moveTo(base.x - w * 0.62, base.y - h);
+    ctx.lineTo(base.x, base.y - h * 1.65); ctx.lineTo(base.x + w * 0.62, base.y - h);
+    ctx.closePath(); ctx.fill();
+  }
+  // Palms: curved trunk + frond star.
+  ctx.strokeStyle = "#2f7d46"; ctx.lineCap = "round";
+  for (let i = 0; i < isl.palms; i++) {
+    const px = isl.x + (rand() - 0.5) * isl.r * 1.25;
+    const pz = isl.z + (rand() - 0.5) * isl.r * 1.25;
+    const base = SS.project(cam, px, isl.h * 0.4, pz);
+    if (!base || base.fwd > 1400) continue;
+    const ph = Math.max(3, base.scale * 21);
+    ctx.strokeStyle = "#7a4a21"; ctx.lineWidth = Math.max(1, base.scale * 1.6);
+    ctx.beginPath(); ctx.moveTo(base.x, base.y);
+    ctx.quadraticCurveTo(base.x + ph * 0.14, base.y - ph * 0.6, base.x + ph * 0.3, base.y - ph);
     ctx.stroke();
-    ctx.strokeStyle = '#2e8b47'; ctx.lineWidth = Math.max(2, rw * 0.014);
-    for (let f = 0; f < 5; f++) {
-      const a = -Math.PI * (0.12 + f * 0.19);
-      ctx.beginPath();
-      ctx.moveTo(px + palm.lean * ph * 1.6, py - ph);
-      ctx.lineTo(px + palm.lean * ph * 1.6 + Math.cos(a) * ph * 0.55,
-                 py - ph + Math.sin(a) * ph * 0.4 + ph * 0.16);
+    ctx.strokeStyle = "#2f9e5f"; ctx.lineWidth = Math.max(1, base.scale * 1.3);
+    for (let f = 0; f < 6; f++) {
+      const a = (f / 6) * Math.PI * 2 + rand();
+      ctx.beginPath(); ctx.moveTo(base.x + ph * 0.3, base.y - ph);
+      ctx.quadraticCurveTo(
+        base.x + ph * 0.3 + Math.cos(a) * ph * 0.4, base.y - ph - ph * 0.16,
+        base.x + ph * 0.3 + Math.cos(a) * ph * 0.62, base.y - ph + ph * 0.12);
       ctx.stroke();
     }
-    ctx.strokeStyle = '#8a5a33';
   }
-  if (!isle.deco) { // jetty + post hut with a red roof
-    const jx = pr.x + Math.cos(isle.jettyAngle) * rw * 0.95;
-    const jy = pr.y + Math.sin(isle.jettyAngle) * rw * 0.3;
-    ctx.strokeStyle = '#a4713d'; ctx.lineWidth = Math.max(3, rw * 0.03);
-    ctx.beginPath(); ctx.moveTo(pr.x, pr.y); ctx.lineTo(jx, jy); ctx.stroke();
-    const hw = rw * 0.16;
-    ctx.fillStyle = '#fff7e0'; ctx.fillRect(pr.x - hw / 2, pr.y - hw * 0.75, hw, hw * 0.75);
-    ctx.fillStyle = '#e4572e';
+  if (isl.lighthouse && top) SS.drawLighthouse(ctx, cam, isl, time);
+  // Name label when close enough to matter.
+  if (c.fwd < 950 && top) {
+    ctx.font = "600 " + Math.max(11, Math.min(19, c.scale * 15)) + "px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(20,60,70,0.75)";
+    ctx.fillText(isl.name, top.x + 1, top.y - 13);
+    ctx.fillStyle = "#fffbe9";
+    ctx.fillText(isl.name, top.x, top.y - 14);
+  }
+};
+
+SS.drawLighthouse = function (ctx, cam, isl, time) {
+  const base = SS.project(cam, isl.x, isl.h * 0.7, isl.z);
+  const tip = SS.project(cam, isl.x, isl.h * 0.7 + 74, isl.z);
+  if (!base || !tip) return;
+  const w0 = Math.max(2.5, base.scale * 11), w1 = w0 * 0.55;
+  const stripes = ["#ffffff", "#e4572e", "#ffffff", "#e4572e", "#ffffff"];
+  for (let i = 0; i < stripes.length; i++) {
+    const t0 = i / stripes.length, t1 = (i + 1) / stripes.length;
+    const y0 = SS.lerp(base.y, tip.y, t0), y1 = SS.lerp(base.y, tip.y, t1);
+    const wa = SS.lerp(w0, w1, t0), wb = SS.lerp(w0, w1, t1);
+    ctx.fillStyle = stripes[i];
     ctx.beginPath();
-    ctx.moveTo(pr.x - hw * 0.62, pr.y - hw * 0.75);
-    ctx.lineTo(pr.x, pr.y - hw * 1.25); ctx.lineTo(pr.x + hw * 0.62, pr.y - hw * 0.75);
+    ctx.moveTo(base.x - wa, y0); ctx.lineTo(base.x + wa, y0);
+    ctx.lineTo(base.x + wb, y1); ctx.lineTo(base.x - wb, y1);
     ctx.closePath(); ctx.fill();
   }
-}
+  ctx.fillStyle = "#264653";
+  ctx.fillRect(tip.x - w1 * 1.15, tip.y - Math.max(3, tip.scale * 7), w1 * 2.3, Math.max(3, tip.scale * 7));
+  const lamp = 0.65 + 0.35 * Math.sin(time * 2.2);
+  const glow = ctx.createRadialGradient(tip.x, tip.y - 4, 1, tip.x, tip.y - 4, Math.max(14, tip.scale * 55));
+  glow.addColorStop(0, "rgba(255,230,150," + (0.85 * lamp) + ")");
+  glow.addColorStop(1, "rgba(255,230,150,0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(tip.x, tip.y - 4, Math.max(14, tip.scale * 55), 0, Math.PI * 2); ctx.fill();
+};
 
-export function drawThermals(ctx, cam, world, t, activeId) {
-  for (const th of world.thermals) {
-    const base = project(cam, th.x, th.y, 0);
-    if (!base || base.fwd > 6500) continue;
-    const active = th.id === activeId;
-    ctx.save();
-    ctx.strokeStyle = active ? 'rgba(255,170,40,0.95)' : 'rgba(255,255,255,0.5)';
-    ctx.lineWidth = active ? 4 : 2.5;
-    for (let i = 0; i < 5; i++) {
-      const alt = 40 + i * 110 + ((t * 55 + th.phase * 40) % 110);
-      const pr = project(cam, th.x + Math.sin(t * 0.7 + i) * 18, th.y, alt);
-      if (!pr) continue;
-      const r = th.r * pr.s * (0.45 + i * 0.1);
-      ctx.globalAlpha = clamp(0.85 - i * 0.14, 0.15, 0.9);
-      ctx.beginPath(); ctx.ellipse(pr.x, pr.y, r, r * 0.3, 0, 0, Math.PI * 2); ctx.stroke();
-    }
-    // Birds circling the lift tell the pilot where to climb, engine off.
-    ctx.globalAlpha = 0.9; ctx.strokeStyle = '#22577a'; ctx.lineWidth = 2.4;
-    for (let b = 0; b < 3; b++) {
-      const a = t * 0.9 + th.phase + b * 2.1;
-      const pr = project(cam, th.x + Math.cos(a) * th.r * 0.55,
-                         th.y + Math.sin(a) * th.r * 0.55, 300 + b * 45);
-      if (!pr) continue;
-      const w = clamp(16 * pr.s * 10, 5, 18);
+SS.drawRing = function (ctx, cam, ring, isNext, time) {
+  const c = SS.project(cam, ring.x, ring.y, ring.z);
+  if (!c || c.fwd > 2400 || (ring.hit && c.fwd < 280)) return;
+  const rPx = Math.max(3, ring.r * c.scale);
+  if (isNext) {
+    // Light beam down to the water so the target reads from anywhere.
+    const foot = SS.project(cam, ring.x, 0, ring.z);
+    if (foot) {
+      const beam = ctx.createLinearGradient(0, c.y, 0, foot.y);
+      beam.addColorStop(0, "rgba(255,209,102,0.5)");
+      beam.addColorStop(1, "rgba(255,209,102,0.04)");
+      ctx.fillStyle = beam;
       ctx.beginPath();
-      ctx.moveTo(pr.x - w, pr.y); ctx.quadraticCurveTo(pr.x - w * 0.4, pr.y - w * 0.5, pr.x, pr.y);
-      ctx.quadraticCurveTo(pr.x + w * 0.4, pr.y - w * 0.5, pr.x + w, pr.y);
-      ctx.stroke();
+      ctx.moveTo(c.x - rPx * 0.32, c.y); ctx.lineTo(c.x + rPx * 0.32, c.y);
+      ctx.lineTo(foot.x + rPx * 0.55, foot.y); ctx.lineTo(foot.x - rPx * 0.55, foot.y);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(255,209,102,0.8)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(foot.x, foot.y, rPx * 0.62, rPx * 0.16, 0, 0, Math.PI * 2); ctx.stroke();
     }
-    ctx.restore();
   }
-}
+  const pulse = isNext ? 1 + Math.sin(time * 3.4) * 0.045 : 1;
+  ctx.lineCap = "round";
+  if (ring.hit) ctx.strokeStyle = "rgba(64,224,190,0.85)";
+  else if (ring.missed) ctx.strokeStyle = "rgba(160,160,160,0.4)";
+  else if (isNext) ctx.strokeStyle = "#ffb703";
+  else ctx.strokeStyle = "rgba(255,183,3,0.55)";
+  ctx.lineWidth = Math.max(2, rPx * (isNext ? 0.17 : 0.11));
+  ctx.beginPath(); ctx.ellipse(c.x, c.y, rPx * pulse, rPx * 0.94 * pulse, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = ring.hit ? "rgba(220,255,245,0.9)" : "rgba(255,246,214,0.95)";
+  ctx.lineWidth = Math.max(1, rPx * 0.055);
+  ctx.beginPath(); ctx.ellipse(c.x, c.y, rPx * pulse, rPx * 0.94 * pulse, 0, 0, Math.PI * 2); ctx.stroke();
+  // Corner pennants + number badge on the next ring.
+  if (isNext && rPx > 16) {
+    ctx.fillStyle = "#e4572e";
+    [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sy]) => {
+      const px = c.x + sx * rPx * 0.72, py = c.y + sy * rPx * 0.68;
+      ctx.beginPath(); ctx.moveTo(px, py);
+      ctx.lineTo(px + sx * rPx * 0.3, py + rPx * 0.1);
+      ctx.lineTo(px, py + rPx * 0.24); ctx.closePath(); ctx.fill();
+    });
+    ctx.fillStyle = "#264653";
+    ctx.beginPath(); ctx.arc(c.x, c.y - rPx * 1.08, Math.max(11, rPx * 0.24), 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ffd166"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = "800 " + Math.max(12, rPx * 0.3) + "px system-ui";
+    ctx.fillText(String(ring.index + 1), c.x, c.y - rPx * 1.08 + 1);
+    ctx.textBaseline = "alphabetic";
+  }
+};
 
-export function drawTargetRing(ctx, cam, stop, t, threaded) {
-  const pr = project(cam, stop.x, stop.y, stop.ringAlt);
-  if (!pr) return null;
-  const r = Math.max(16, stop.ringR * pr.s);
-  const pulse = 1 + Math.sin(t * 3.2) * 0.045;
-  ctx.save();
-  ctx.lineWidth = clamp(r * 0.14, 4, 16);
-  ctx.strokeStyle = threaded ? '#39d98a' : '#ff8c1a';
-  ctx.shadowColor = threaded ? '#39d98a' : '#ffb703'; ctx.shadowBlur = 22;
-  ctx.beginPath(); ctx.arc(pr.x, pr.y, r * pulse, 0, Math.PI * 2); ctx.stroke();
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = '#fff7e0'; ctx.lineWidth = clamp(r * 0.05, 2, 6);
-  ctx.beginPath(); ctx.arc(pr.x, pr.y, r * pulse * 0.86, 0, Math.PI * 2); ctx.stroke();
-  // Pennant flags around the ring, fluttering.
-  for (let i = 0; i < 8; i++) {
-    const a = i / 8 * Math.PI * 2 + t * 0.15;
-    const fx = pr.x + Math.cos(a) * r * pulse, fy = pr.y + Math.sin(a) * r * pulse;
-    ctx.fillStyle = i % 2 ? '#e4572e' : '#ffd23f';
-    ctx.beginPath(); ctx.moveTo(fx, fy);
-    ctx.lineTo(fx + 16, fy + 5 + Math.sin(t * 6 + i) * 3); ctx.lineTo(fx, fy + 11);
-    ctx.closePath(); ctx.fill();
+SS.drawThermal = function (ctx, cam, th, time) {
+  const base = SS.project(cam, th.x, 0, th.z);
+  const top = SS.project(cam, th.x, 175, th.z);
+  if (!base || !top || base.fwd > 2200 || base.fwd < 150) return;
+  const w = th.r * base.scale;
+  const g = ctx.createLinearGradient(0, top.y, 0, base.y);
+  g.addColorStop(0, "rgba(255,255,255,0)");
+  g.addColorStop(0.5, "rgba(255,244,214,0.16)");
+  g.addColorStop(1, "rgba(255,244,214,0.05)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(top.x - w * 0.8, top.y); ctx.lineTo(top.x + w * 0.8, top.y);
+  ctx.lineTo(base.x + w, base.y); ctx.lineTo(base.x - w, base.y);
+  ctx.closePath(); ctx.fill();
+  // Rising shimmer rings.
+  ctx.strokeStyle = "rgba(255,250,230,0.5)"; ctx.lineWidth = 1.6;
+  for (let i = 0; i < 3; i++) {
+    const t = ((time * 0.14 + i / 3 + th.phase) % 1);
+    const y = SS.lerp(base.y, top.y, t);
+    const rw = w * (1 - t * 0.25);
+    ctx.globalAlpha = 0.55 * (1 - t);
+    ctx.beginPath(); ctx.ellipse(SS.lerp(base.x, top.x, t), y, rw, rw * 0.16, 0, 0, Math.PI * 2); ctx.stroke();
   }
-  // Light beam down to the jetty so the goal reads from anywhere.
-  const foot = project(cam, stop.x, stop.y, 0);
-  if (foot) {
-    const grad = ctx.createLinearGradient(0, pr.y, 0, foot.y);
-    grad.addColorStop(0, 'rgba(255,183,3,0.4)'); grad.addColorStop(1, 'rgba(255,183,3,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(pr.x - r * 0.16, pr.y, r * 0.32, foot.y - pr.y);
-  }
-  label(ctx, stop.island.name.toUpperCase(), pr.x, pr.y - r - 16,
-        clamp(r * 0.34, 15, 30), '#7a3b00');
-  ctx.restore();
-  return pr;
-}
-
-export function drawBuoyCircle(ctx, cam, buoy, t) {
-  const pr = project(cam, buoy.x, buoy.y, 0);
-  if (!pr) return;
-  const r = buoy.r * pr.s;
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 3;
-  ctx.setLineDash([12, 9]); ctx.lineDashOffset = -t * 26;
-  ctx.beginPath(); ctx.ellipse(pr.x, pr.y, r, r * 0.34, 0, 0, Math.PI * 2); ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+  // Gulls circling the column: the readable "lift here" sign.
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = Math.max(1.4, base.scale * 2.2); ctx.lineCap = "round";
   for (let i = 0; i < 6; i++) {
-    const a = i / 6 * Math.PI * 2;
-    const bx = pr.x + Math.cos(a) * r, by = pr.y + Math.sin(a) * r * 0.34;
-    ctx.fillStyle = '#e4572e';
-    ctx.beginPath(); ctx.arc(bx, by - 4 + Math.sin(t * 2.4 + i) * 2, clamp(r * 0.07, 3, 9), 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.restore();
-}
-
-// The seaplane, drawn big and built: hull, cabin glass, wing, tail, pontoons,
-// spinning prop disc, mail sack. Banks and pitches with the flight model.
-export function drawSeaplane(ctx, x, y, scale, def, bank, pitch, throttle, t, spray) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(bank * Math.PI / 180 * 0.72);
-  ctx.scale(scale, scale * (1 - Math.abs(pitch) * 0.004));
-  ctx.translate(0, -pitch * 0.55);
-  // Shadow-soft wing first (far wing), then tail, hull, near wing.
-  wing(ctx, def, -1, 0.82);
-  ctx.fillStyle = def.trim; // tail fin + rudder
-  ctx.beginPath();
-  ctx.moveTo(-6, -34); ctx.lineTo(-34, -78); ctx.lineTo(-58, -74); ctx.lineTo(-44, -30);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = def.paint;
-  ctx.beginPath(); ctx.ellipse(-38, -26, 34, 9, -0.12, 0, Math.PI * 2); ctx.fill();
-  // Hull with a boat step, bright paint, trim stripe.
-  const hull = ctx.createLinearGradient(0, -46, 0, 26);
-  hull.addColorStop(0, '#ffffff'); hull.addColorStop(0.35, def.paint); hull.addColorStop(1, def.trim);
-  ctx.fillStyle = hull;
-  ctx.beginPath();
-  ctx.moveTo(-72, -18);
-  ctx.quadraticCurveTo(-30, -44, 34, -42);
-  ctx.quadraticCurveTo(84, -38, 92, -12);
-  ctx.quadraticCurveTo(86, 14, 40, 20);
-  ctx.lineTo(-6, 20); ctx.lineTo(-16, 6); ctx.lineTo(-58, 4);
-  ctx.quadraticCurveTo(-78, -4, -72, -18);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = 'rgba(90,50,10,0.35)'; ctx.lineWidth = 2; ctx.stroke();
-  ctx.fillStyle = def.trim; ctx.fillRect(-64, -8, 148, 7);
-  // Cabin glass with sunrise reflection + pilot silhouette.
-  ctx.fillStyle = '#bfe9ff';
-  ctx.beginPath();
-  ctx.moveTo(-2, -42); ctx.quadraticCurveTo(26, -66, 52, -58);
-  ctx.quadraticCurveTo(66, -48, 60, -38); ctx.lineTo(4, -38);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = def.trim; ctx.lineWidth = 3; ctx.stroke();
-  ctx.fillStyle = '#22577a';
-  ctx.beginPath(); ctx.arc(30, -50, 8, 0, Math.PI * 2); ctx.fill();
-  ctx.fillRect(20, -44, 20, 8);
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.beginPath(); ctx.moveTo(8, -40); ctx.lineTo(30, -62); ctx.lineTo(40, -62); ctx.lineTo(20, -40);
-  ctx.closePath(); ctx.fill();
-  // Round windows + mail sack on the rear deck.
-  ctx.fillStyle = '#22577a';
-  for (const wx of [-44, -26, -8]) { ctx.beginPath(); ctx.arc(wx, -24, 6, 0, Math.PI * 2); ctx.fill(); }
-  ctx.fillStyle = '#f4e1b6';
-  ctx.beginPath(); ctx.ellipse(-52, -34, 15, 11, -0.3, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#b08945'; ctx.lineWidth = 2; ctx.stroke();
-  label(ctx, 'POST', -52, -31, 9, '#8a5a33');
-  wing(ctx, def, 1, 1);
-  // Cabin glass again over the near wing root, pilot visible at the controls.
-  ctx.fillStyle = '#bfe9ff';
-  ctx.beginPath();
-  ctx.moveTo(6, -40); ctx.quadraticCurveTo(30, -64, 54, -56);
-  ctx.quadraticCurveTo(66, -48, 60, -38); ctx.lineTo(10, -38);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = def.trim; ctx.lineWidth = 3; ctx.stroke();
-  ctx.fillStyle = '#22577a';
-  ctx.beginPath(); ctx.arc(34, -50, 8, 0, Math.PI * 2); ctx.fill();
-  ctx.fillRect(24, -44, 20, 8);
-  ctx.fillStyle = '#ffd23f'; ctx.fillRect(25, -59, 18, 5); // pilot's dawn cap
-  // Pontoons on struts.
-  for (const side of [-1, 1]) {
-    const py = 44 + side * 5, px = side * 8;
-    ctx.strokeStyle = '#5a4632'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.moveTo(28 + px, 16); ctx.lineTo(34 + px, py - 6); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-34 + px, 8); ctx.lineTo(-28 + px, py - 6); ctx.stroke();
-    const pont = ctx.createLinearGradient(0, py - 10, 0, py + 10);
-    pont.addColorStop(0, '#ffffff'); pont.addColorStop(1, def.trim);
-    ctx.fillStyle = pont;
+    const a = time * 0.75 + th.phase + i * (Math.PI * 2 / 6);
+    const gx = th.x + Math.cos(a) * th.r * 0.62;
+    const gz = th.z + Math.sin(a) * th.r * 0.62;
+    const gy = 95 + Math.sin(time * 0.9 + i * 2.1) * 22 + i * 7;
+    const gp = SS.project(cam, gx, gy, gz);
+    if (!gp) continue;
+    const wing = Math.max(3, gp.scale * 7) * (0.75 + 0.25 * Math.sin(time * 7 + i * 1.9));
     ctx.beginPath();
-    ctx.moveTo(-62 + px, py);
-    ctx.quadraticCurveTo(-20 + px, py - 12, 52 + px, py - 8);
-    ctx.quadraticCurveTo(78 + px, py - 4, 66 + px, py + 5);
-    ctx.quadraticCurveTo(20 + px, py + 12, -44 + px, py + 8);
-    ctx.quadraticCurveTo(-66 + px, py + 6, -62 + px, py);
-    ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = 'rgba(90,50,10,0.4)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.moveTo(gp.x - wing, gp.y - wing * 0.32);
+    ctx.quadraticCurveTo(gp.x - wing * 0.4, gp.y + wing * 0.18, gp.x, gp.y);
+    ctx.quadraticCurveTo(gp.x + wing * 0.4, gp.y + wing * 0.18, gp.x + wing, gp.y - wing * 0.32);
+    ctx.stroke();
   }
-  // Propeller: blurred disc + blades, speed follows throttle.
-  const propX = 96;
-  ctx.save(); ctx.translate(propX, -22);
-  ctx.fillStyle = `rgba(60,50,40,${0.1 + throttle * 0.16})`;
-  ctx.beginPath(); ctx.ellipse(0, 0, 7, 46, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.rotate(t * (4 + throttle * 46));
-  ctx.fillStyle = '#4a3520';
-  for (const s of [-1, 1]) {
-    ctx.beginPath(); ctx.ellipse(0, s * 26, 5.5, 24, 0, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.restore();
-  ctx.fillStyle = def.trim;
-  ctx.beginPath(); ctx.arc(propX, -22, 8, 0, Math.PI * 2); ctx.fill();
-  if (spray > 0) drawSpray(ctx, t, spray);
-  ctx.restore();
-}
+};
 
-function wing(ctx, def, side, alpha) {
-  ctx.save(); ctx.globalAlpha = alpha;
-  const grad = ctx.createLinearGradient(0, -70, 0, -30);
-  grad.addColorStop(0, def.paint); grad.addColorStop(1, def.trim);
-  ctx.fillStyle = grad;
+SS.drawBuoy = function (ctx, s, cam, time) {
+  const b = SS.project(cam, s.world.buoy.x, 0, s.world.buoy.z);
+  if (!b || b.fwd > 2200) return;
+  const bob = Math.sin(time * 2 + 1) * 2;
+  const r = Math.max(3, 16 * b.scale);
+  ctx.strokeStyle = "rgba(255,143,163,0.9)"; ctx.lineWidth = Math.max(1.5, r * 0.12);
+  ctx.beginPath(); ctx.ellipse(b.x, b.y + bob * 0.2, r * 2.6, r * 0.55, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "#ff5d73";
+  ctx.beginPath(); ctx.ellipse(b.x, b.y - r * 0.25 + bob, r, r * 0.62, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(b.x - r, b.y - r * 0.42 + bob, r * 2, r * 0.3);
+  ctx.fillStyle = "#264653"; ctx.textAlign = "center";
+  ctx.font = "700 " + Math.max(10, Math.min(16, b.scale * 13)) + "px system-ui";
+  ctx.fillText("PARCEL BUOY", b.x, b.y - r * 1.35 + bob);
+};
+
+SS.drawLandingLane = function (ctx, s, cam, time) {
+  const L = s.world.landing;
+  const c = SS.project(cam, L.x, 0, L.z);
+  if (!c || c.fwd > 2400) return;
+  const ready = s.nextRing >= s.ringsTotal;
+  ctx.strokeStyle = ready ? "rgba(64,224,160,0.95)" : "rgba(255,255,255,0.45)";
+  ctx.lineWidth = Math.max(2, 3.2 * c.scale);
+  ctx.setLineDash([14, 10]); ctx.lineDashOffset = -time * 26;
   ctx.beginPath();
-  ctx.moveTo(-18, -52);
-  ctx.quadraticCurveTo(side * 88, -84, side * 168, -66);
-  ctx.quadraticCurveTo(side * 176, -56, side * 160, -50);
-  ctx.quadraticCurveTo(side * 70, -38, -8, -36);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = 'rgba(90,50,10,0.4)'; ctx.lineWidth = 2; ctx.stroke();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(side * 128, -60, 11, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = def.trim;
-  ctx.beginPath(); ctx.arc(side * 128, -60, 6, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-}
+  for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / 18) {
+    const pt = SS.project(cam, L.x + Math.cos(a) * L.r, 0.6, L.z + Math.sin(a) * L.r);
+    if (!pt) continue;
+    if (a === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
+  if (c.fwd < 1500) {
+    ctx.fillStyle = ready ? "#0c5c46" : "rgba(20,60,70,0.8)";
+    ctx.textAlign = "center";
+    ctx.font = "800 " + Math.max(11, Math.min(20, c.scale * 16)) + "px system-ui";
+    ctx.fillText(ready ? "SPLASH DOWN HERE" : "HOME JETTY LANE", c.x, c.y - Math.max(14, c.scale * 26));
+  }
+};
 
-function drawSpray(ctx, t, amount) {
-  ctx.save(); ctx.fillStyle = 'rgba(255,255,255,0.9)';
-  for (let i = 0; i < 26; i++) {
-    const ph = (t * 2.2 + i / 26) % 1;
-    const x = -70 - ph * 130 + Math.sin(i * 7.3) * 16;
-    const y = 52 - Math.sin(ph * Math.PI) * 34 * amount;
-    ctx.globalAlpha = (1 - ph) * 0.85;
-    ctx.beginPath(); ctx.arc(x, y, 3 + ph * 7, 0, Math.PI * 2); ctx.fill();
+SS.drawParcel = function (ctx, s, cam) {
+  const par = s.parcel;
+  if (par.state !== "falling" && par.state !== "down") return;
+  const pt = SS.project(cam, par.x, Math.max(1, par.y), par.z);
+  if (!pt) return;
+  const w = Math.max(4, pt.scale * 7);
+  ctx.fillStyle = "#c98a4b"; ctx.fillRect(pt.x - w / 2, pt.y - w / 2, w, w * 0.8);
+  ctx.strokeStyle = "#8a5a33"; ctx.lineWidth = 1.4;
+  ctx.strokeRect(pt.x - w / 2, pt.y - w / 2, w, w * 0.8);
+  if (par.state === "falling") { // little parachute
+    ctx.fillStyle = "#ff8fa3";
+    ctx.beginPath(); ctx.arc(pt.x, pt.y - w * 1.15, w * 0.85, Math.PI, 0); ctx.closePath(); ctx.fill();
+  }
+};
+
+SS.drawSpray = function (ctx, s, cam) {
+  for (const q of s.spray) {
+    const pt = SS.project(cam, q.x, q.y, q.z);
+    if (!pt) continue;
+    ctx.globalAlpha = SS.clamp(q.life, 0, 1);
+    ctx.fillStyle = q.colour;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, Math.max(1.2, pt.scale * 2.4), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+};
+
+SS.drawPlaneShadow = function (ctx, s, cam) {
+  const p = s.plane;
+  const pt = SS.project(cam, p.x, 0.3, p.z);
+  if (!pt) return;
+  const shrink = SS.clamp(1 - p.y / 260, 0.25, 1);
+  ctx.fillStyle = "rgba(10,60,70,0.32)";
+  ctx.beginPath();
+  ctx.ellipse(pt.x, pt.y, 64 * shrink * Math.min(1.6, pt.scale), 13 * shrink, 0, 0, Math.PI * 2);
+  ctx.fill();
+};
+
+// The seaplane, rear chase view: wide wing, coral fuselage, twin floats,
+// spinning prop blur. Banks and pitches with the physics.
+SS.drawPlane = function (ctx, s, W, H, time) {
+  const p = s.plane;
+  const cx = W / 2, cy = H * 0.68 - p.pitch * H * 0.09;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-p.bank * 0.72);
+  const u = H / 800; // unit scale
+  // Wing (behind fuselage), slight dihedral, coral tips.
+  const wing = (sign) => {
+    ctx.fillStyle = p.trim;
+    ctx.beginPath();
+    ctx.moveTo(sign * 14 * u, -34 * u);
+    ctx.lineTo(sign * 196 * u, -52 * u);
+    ctx.lineTo(sign * 206 * u, -34 * u);
+    ctx.lineTo(sign * 20 * u, -12 * u);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = p.paint;
+    ctx.beginPath();
+    ctx.moveTo(sign * 168 * u, -49 * u); ctx.lineTo(sign * 196 * u, -52 * u);
+    ctx.lineTo(sign * 206 * u, -34 * u); ctx.lineTo(sign * 176 * u, -32 * u);
+    ctx.closePath(); ctx.fill();
+  };
+  wing(-1); wing(1);
+  // Tailplane + fin.
+  ctx.fillStyle = p.paint;
+  ctx.beginPath();
+  ctx.moveTo(-72 * u, 34 * u); ctx.lineTo(72 * u, 34 * u);
+  ctx.lineTo(60 * u, 50 * u); ctx.lineTo(-60 * u, 50 * u);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-7 * u, 44 * u); ctx.lineTo(0, -2 * u); ctx.lineTo(9 * u, 44 * u);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#fff6e5";
+  ctx.beginPath(); ctx.arc(1 * u, 24 * u, 8 * u, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = p.paint; ctx.font = "800 " + 11 * u + "px system-ui"; ctx.textAlign = "center";
+  ctx.fillText("✉", 1 * u, 28 * u);
+  // Fuselage.
+  const body = ctx.createLinearGradient(0, -58 * u, 0, 58 * u);
+  body.addColorStop(0, "#ffffff"); body.addColorStop(0.55, p.trim); body.addColorStop(1, p.paint);
+  ctx.fillStyle = body;
+  ctx.beginPath(); ctx.ellipse(0, 2 * u, 30 * u, 62 * u, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = p.paint;
+  ctx.beginPath(); ctx.ellipse(0, 34 * u, 24 * u, 26 * u, 0, 0, Math.PI); ctx.fill();
+  // Canopy glass catching the dawn.
+  const glass = ctx.createLinearGradient(-14 * u, -52 * u, 14 * u, -16 * u);
+  glass.addColorStop(0, "#bdeaff"); glass.addColorStop(0.5, "#5fb8d9"); glass.addColorStop(1, "#2b7ea6");
+  ctx.fillStyle = glass;
+  ctx.beginPath(); ctx.ellipse(0, -34 * u, 17 * u, 24 * u, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,0.75)";
+  ctx.beginPath(); ctx.ellipse(-6 * u, -44 * u, 5 * u, 11 * u, -0.4, 0, Math.PI * 2); ctx.fill();
+  // Mail sacks strapped behind the canopy.
+  ctx.fillStyle = "#c98a4b";
+  ctx.beginPath(); ctx.ellipse(-13 * u, 6 * u, 10 * u, 13 * u, 0.3, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(13 * u, 8 * u, 10 * u, 13 * u, -0.3, 0, Math.PI * 2); ctx.fill();
+  // Floats on struts.
+  [-1, 1].forEach(sign => {
+    ctx.strokeStyle = "#5a4632"; ctx.lineWidth = 4.5 * u; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(sign * 16 * u, 22 * u); ctx.lineTo(sign * 52 * u, 58 * u); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sign * 14 * u, -6 * u); ctx.lineTo(sign * 52 * u, 52 * u); ctx.stroke();
+    ctx.fillStyle = p.paint;
+    ctx.beginPath(); ctx.ellipse(sign * 56 * u, 64 * u, 13 * u, 30 * u, sign * 0.06, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    ctx.beginPath(); ctx.ellipse(sign * 52 * u, 52 * u, 4 * u, 16 * u, sign * 0.06, 0, Math.PI * 2); ctx.fill();
+  });
+  // Propeller blur at the nose.
+  if (p.engineOn) {
+    ctx.save(); ctx.translate(0, -60 * u);
+    ctx.rotate(time * 42);
+    ctx.fillStyle = "rgba(70,50,35,0.34)";
+    ctx.beginPath(); ctx.ellipse(0, 0, 7 * u, 46 * u, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.rotate(Math.PI / 2);
+    ctx.beginPath(); ctx.ellipse(0, 0, 7 * u, 46 * u, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = "#264653";
+    ctx.beginPath(); ctx.arc(0, -60 * u, 7 * u, 0, Math.PI * 2); ctx.fill();
   }
   ctx.restore();
-}
-
-export function ellipse(ctx, x, y, rx, ry, fill) {
-  ctx.fillStyle = fill;
-  ctx.beginPath(); ctx.ellipse(x, y, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2); ctx.fill();
-}
-
-export function label(ctx, text, x, y, size, color, align = 'center', weight = 800) {
-  ctx.save();
-  ctx.font = `${weight} ${size}px "Trebuchet MS", Verdana, sans-serif`;
-  ctx.textAlign = align; ctx.textBaseline = 'middle';
-  ctx.lineWidth = Math.max(2, size / 7);
-  ctx.strokeStyle = /^#f{2,}/i.test(color) ? 'rgba(90,50,0,0.45)' : 'rgba(255,251,235,0.85)';
-  ctx.strokeText(text, x, y);
-  ctx.fillStyle = color; ctx.fillText(text, x, y);
-  ctx.restore();
-}
-
-export function panel(ctx, x, y, w, h, r = 16) {
-  ctx.save();
-  ctx.fillStyle = 'rgba(255,251,235,0.94)';
-  ctx.strokeStyle = 'rgba(180,120,40,0.55)'; ctx.lineWidth = 2;
-  ctx.shadowColor = 'rgba(60,40,0,0.3)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 5;
-  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); ctx.stroke();
-  ctx.restore();
-}
+};

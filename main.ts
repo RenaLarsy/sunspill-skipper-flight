@@ -1,23 +1,15 @@
-// Sunspill Skipper — First Light Thermal Post (make.fun program/v1 entry).
-// Node 22, standard library only. Copies game/ and screenshots/ beside this
-// file into /output (MAKEFUN_OUTPUT_DIR outside the grader) and writes
-// /output/dossier.json with the kit's vendored buildDossier, unchanged.
-// Run locally:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-
+// Sunspill Skipper — Dawn Ring Post: hand-in program (Node 22, stdlib only).
+// Copies the static game/ and screenshots/ beside this file into the output
+// directory (/output in the grader, MAKEFUN_OUTPUT_DIR locally) and writes
+// dossier.json with the vendored make.fun library, so the dossier the judge
+// reads is byte-for-byte the one the gate rebuilds.
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
+import { buildDossier, type DossierCaps } from './vendor/makefun-game.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
-}
 
 const caps: DossierCaps = {
   text_max_bytes: 163840,
@@ -27,11 +19,11 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
-try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log('Sunspill Skipper: game/, screenshots/ and dossier.json written to', out);
-} catch (err) {
-  if (!(err instanceof DossierError)) throw err;
-  console.error('main.ts: no dossier.json written:', err.message);
-  process.exitCode = 1;
+mkdirSync(out, { recursive: true });
+cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+if (existsSync(join(here, 'screenshots'))) {
+  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 }
+writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
+console.log('dossier.json written to ' + out);
